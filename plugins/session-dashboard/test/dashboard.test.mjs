@@ -25,6 +25,7 @@ import {
   localDayKey,
   normalizeDaily,
   sumPt,
+  statusColor,
 } from '../server/lib.mjs';
 
 const base = { session_id: 's1', cwd: '/repo', transcript_path: '/t.jsonl' };
@@ -288,4 +289,11 @@ test('daily.json は表示に使う項目だけにそろえ、https 以外のリ
 
 test('ローカル日付を YYYY-MM-DD にする', () => {
   assert.equal(localDayKey(new Date(2026, 11, 2, 9, 0)), '2026-12-02');
+});
+
+test('ラベルの色は Notion の色名を優先し、無ければステータス名から決める', () => {
+  assert.equal(statusColor('blue', '受け入れ中'), 'blue');
+  assert.equal(statusColor(undefined, '受け入れ中'), 'green');
+  assert.equal(statusColor('</style>', 'レビュー中'), 'brown');
+  assert.equal(statusColor(null, '知らない'), 'default');
 });

@@ -374,6 +374,31 @@ const clip = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 const httpsUrl = (v) => (typeof v === 'string' && /^https:\/\//.test(v) ? v.slice(0, 500) : null);
 const ptValue = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100 ? v : null);
 
+// Notion の select の色名。ラベルの背景色に使う
+export const NOTION_COLORS = ['default', 'gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'];
+// 色が渡されなかったときの、開発チケット DB のステータスの色
+const STATUS_COLORS = {
+  未着手: 'default',
+  対応中: 'purple',
+  レビュー中: 'brown',
+  dev1反映済み: 'gray',
+  QA中: 'blue',
+  QA待ち: 'yellow',
+  受け入れ中: 'green',
+  リリース待ち: 'yellow',
+  完了: 'pink',
+  保留中: 'red',
+  要検定義: 'red',
+  対応なし: 'orange',
+  未対応: 'pink',
+};
+
+/** ラベルの色。Notion の色名ならそれを、無ければステータス名から決める */
+export function statusColor(color, status) {
+  if (NOTION_COLORS.includes(color)) return color;
+  return STATUS_COLORS[status] ?? 'default';
+}
+
 /** スキルが書いたファイルを、表示に使う項目だけの形にそろえる。使えなければ null */
 export function normalizeDaily(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -389,6 +414,7 @@ export function normalizeDaily(raw) {
       title: clip(p.title, 300),
       url: httpsUrl(p.url),
       status: clip(p.status, 40),
+      statusColor: statusColor(p.statusColor, p.status),
       pt: ptValue(p.pt),
       action: clip(p.action, 500),
     })),

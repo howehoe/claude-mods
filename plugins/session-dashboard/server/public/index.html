@@ -113,7 +113,31 @@
   .plan .ttl { flex: 1; overflow-wrap: anywhere; color: var(--text); }
   .plan a.ttl { text-decoration: none; }
   .plan a.ttl:hover { text-decoration: underline; }
-  .plan .st { font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; white-space: nowrap; color: var(--muted); }
+  .plan .st { font-size: 12px; font-weight: 500; border-radius: 4px; padding: 1px 6px; white-space: nowrap; line-height: 1.5; }
+  /* Notion の select と同じ配色 */
+  .st.c-default { background: #e3e2e0; color: #32302c; }
+  .st.c-gray { background: #e3e2e0; color: #32302c; }
+  .st.c-brown { background: #eee0da; color: #442a1e; }
+  .st.c-orange { background: #fadec9; color: #49290e; }
+  .st.c-yellow { background: #fdecc8; color: #402c1b; }
+  .st.c-green { background: #dbeddb; color: #1c3829; }
+  .st.c-blue { background: #d3e5ef; color: #183347; }
+  .st.c-purple { background: #e8deee; color: #412454; }
+  .st.c-pink { background: #f5e0e9; color: #4c2337; }
+  .st.c-red { background: #ffe2dd; color: #5d1715; }
+  @media (prefers-color-scheme: dark) {
+    .st[class*="c-"] { color: rgba(255, 255, 255, .88); }
+    .st.c-default { background: #373737; }
+    .st.c-gray { background: #5a5a5a; }
+    .st.c-brown { background: #603b2c; }
+    .st.c-orange { background: #854c1d; }
+    .st.c-yellow { background: #89632a; }
+    .st.c-green { background: #2b593f; }
+    .st.c-blue { background: #28456c; }
+    .st.c-purple { background: #492f64; }
+    .st.c-pink { background: #69314c; }
+    .st.c-red { background: #6e3630; }
+  }
   .plan .pt { font-size: 11px; color: var(--muted); white-space: nowrap; }
   .plan .act { font-size: 12px; color: var(--muted); padding-left: 2px; overflow-wrap: anywhere; }
   .ptsum { font-weight: 400; margin-left: 4px; }
@@ -519,7 +543,7 @@
         ? `<a class="ttl" href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title)}</a>`
         : `<span class="ttl">${esc(p.title)}</span>`;
       return `<li>
-        <div class="row">${p.status ? `<span class="st">${esc(p.status)}</span>` : ''}${title}${p.pt != null ? `<span class="pt">${esc(p.pt)}pt</span>` : ''}</div>
+        <div class="row">${p.status ? `<span class="st c-${esc(p.statusColor)}">${esc(p.status)}</span>` : ''}${title}${p.pt != null ? `<span class="pt">${esc(p.pt)}pt</span>` : ''}</div>
         ${p.action ? `<div class="act">→ ${esc(p.action)}</div>` : ''}
       </li>`;
     }).join('') || '<li class="hint">今日のタスクはありません</li>';
