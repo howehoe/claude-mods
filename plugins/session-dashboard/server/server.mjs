@@ -27,6 +27,7 @@ import {
   applyNoteOp,
   normalizeNotes,
   isTrustedWrite,
+  normalizeDaily,
 } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -349,6 +350,32 @@ async function handleNoteWrite(req, res) {
   broadcastNotes();
 }
 
+// ---- 今日のプラン（daily-work-message スキルが書き出す） ------------------------------
+const DAILY_FILE = path.join(BASE_DIR, 'daily.json');
+let daily = null;
+let dailyMtime = -1;
+
+/** ファイルが変わっていれば読み直す。変わったら true */
+function reloadDaily() {
+  let mtime = 0;
+  try {
+    mtime = fs.statSync(DAILY_FILE).mtimeMs;
+  } catch {
+    mtime = 0;
+  }
+  if (mtime === dailyMtime) return false;
+  dailyMtime = mtime;
+  try {
+    daily = mtime ? normalizeDaily(JSON.parse(fs.readFileSync(DAILY_FILE, 'utf8'))) : null;
+  } catch {
+    // 書き込み途中なら次の周期で読み直す
+    dailyMtime = -1;
+    return false;
+  }
+  return true;
+}
+reloadDaily();
+
 // ---- スナップショット ------------------------------------------------------------
 function readStates() {
   const out = [];
@@ -428,6 +455,16 @@ function broadcastNotes() {
   for (const res of clients) res.write(data);
 }
 
+function dailyEvent() {
+  return `event: daily\ndata: ${JSON.stringify(daily)}\n\n`;
+}
+
+function broadcastDaily() {
+  if (!reloadDaily()) return;
+  const data = dailyEvent();
+  for (const res of clients) res.write(data);
+}
+
 const INDEX = path.join(HERE, 'public', 'index.html');
 
 // 配る静的ファイルはこの一覧に載せたものだけ（パスをそのままファイル名に使うので、一覧外は読まない）
@@ -461,6 +498,11 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify(notes));
     return;
   }
+  if (url.pathname === '/api/daily') {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(daily));
+    return;
+  }
   if (url.pathname === '/events') {
     res.writeHead(200, {
       'content-type': 'text/event-stream',
@@ -469,6 +511,7 @@ const server = http.createServer((req, res) => {
     });
     res.write(`data: ${JSON.stringify(snapshot())}\n\n`);
     res.write(notesEvent());
+    res.write(dailyEvent());
     clients.add(res);
     req.on('close', () => clients.delete(res));
     return;
@@ -494,6 +537,7 @@ try {
   // watch が使えなければ定期実行だけ
 }
 setInterval(broadcast, TICK_MS);
+setInterval(broadcastDaily, TICK_MS);
 // SSE の接続維持
 setInterval(() => {
   for (const res of clients) res.write(': ping\n\n');

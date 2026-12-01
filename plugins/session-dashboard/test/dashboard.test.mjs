@@ -21,6 +21,10 @@ import {
   isTrustedWrite,
   normalizeNotes,
   TODO_MAX_LEN,
+  baselinePt,
+  localDayKey,
+  normalizeDaily,
+  sumPt,
 } from '../server/lib.mjs';
 
 const base = { session_id: 's1', cwd: '/repo', transcript_path: '/t.jsonl' };
@@ -248,4 +252,40 @@ test('書き込みはこのサーバー自身からの JSON だけ受け付け�
   assert.equal(isTrustedWrite({ ...ok, origin: 'https://evil.example' }, 7878), false);
   assert.equal(isTrustedWrite({ ...ok, host: 'evil.example:7878' }, 7878), false);
   assert.equal(isTrustedWrite({ ...ok, 'content-type': 'text/plain' }, 7878), false);
+});
+
+test('基準 pt は MTG 時間の割合だけ 1 人日（2pt）から減る', () => {
+  assert.equal(baselinePt(0), 2);
+  assert.equal(baselinePt(1), 1.75);
+  assert.equal(baselinePt(4), 1);
+  assert.equal(baselinePt(2.5), 1.38);
+  // 範囲外はまるめる
+  assert.equal(baselinePt(-1), 2);
+  assert.equal(baselinePt(10), 0);
+});
+
+test('daily.json は表示に使う項目だけにそろえ、https 以外のリンクは捨てる', () => {
+  const d = normalizeDaily({
+    date: '2026-12-02',
+    mtgHours: 2,
+    plan: [
+      { title: 'A', url: 'https://www.notion.so/a', status: '受け入れ中', pt: 0.5, action: '受け入れまで進めます' },
+      { title: 'B', url: 'javascript:alert(1)', pt: 'x' },
+      null,
+    ],
+    standup: { yesterday: '昨日', today: '今日' },
+  });
+  assert.equal(d.baselinePt, 1.5);
+  assert.equal(d.actualPt, null);
+  assert.equal(d.plan.length, 2);
+  assert.equal(d.plan[1].url, null);
+  assert.equal(d.plan[1].pt, null);
+  assert.equal(sumPt(d.plan), 0.5);
+  assert.deepEqual(d.standup, { yesterday: '昨日', today: '今日' });
+  assert.equal(normalizeDaily({ date: '12/02' }), null);
+  assert.equal(normalizeDaily(null), null);
+});
+
+test('ローカル日付を YYYY-MM-DD にする', () => {
+  assert.equal(localDayKey(new Date(2026, 11, 2, 9, 0)), '2026-12-02');
 });

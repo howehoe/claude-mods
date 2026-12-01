@@ -106,6 +106,26 @@
   details.notes-box > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
   details.notes-box[open] > summary { margin-bottom: 4px; }
   details.notes-box .body { display: flex; flex-direction: column; gap: 4px; }
+  /* ---- 今日のプラン ---- */
+  .plan { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .plan li { font-size: 13px; display: flex; flex-direction: column; gap: 1px; }
+  .plan .row { display: flex; align-items: flex-start; gap: 6px; }
+  .plan .ttl { flex: 1; overflow-wrap: anywhere; color: var(--text); }
+  .plan a.ttl { text-decoration: none; }
+  .plan a.ttl:hover { text-decoration: underline; }
+  .plan .st { font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; white-space: nowrap; color: var(--muted); }
+  .plan .pt { font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .plan .act { font-size: 12px; color: var(--muted); padding-left: 2px; overflow-wrap: anywhere; }
+  .ptsum { font-weight: 400; margin-left: 4px; }
+  details.standup > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  details.standup .block { margin-top: 6px; }
+  details.standup .head { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
+  details.standup .head span { flex: 1; }
+  details.standup pre { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+  .hint { font-size: 12px; color: var(--muted); }
+  .actual { font-size: 13px; margin-top: 6px; border-radius: 6px; padding: 3px 8px; }
+  .actual.plus { color: var(--ok); background: var(--ok-bg); }
+  .actual.minus { color: var(--muted); background: var(--idle-bg); }
   @media (max-width: 900px) {
     .layout { grid-template-columns: 1fr; }
     aside { position: static; max-height: none; border-left: 0; border-bottom: 1px solid var(--line); order: -1; }
@@ -131,6 +151,17 @@
     <button class="small" type="button" id="nextDay" title="次の日">▶</button>
     <button class="small" type="button" id="toToday">今日</button>
   </div>
+  <section id="planSection">
+    <h3>今日のプラン<span class="ptsum" id="planPt"></span></h3>
+    <ul class="plan" id="planList"></ul>
+    <div id="planActual" hidden></div>
+    <details class="standup" id="standupBox" hidden>
+      <summary>🗣 朝会で話す内容</summary>
+      <div class="block"><div class="head"><span>昨日やったこと</span><button class="small copy" type="button" data-target="standupY">コピー</button></div><pre id="standupY"></pre></div>
+      <div class="block"><div class="head"><span>今日やること</span><button class="small copy" type="button" data-target="standupT">コピー</button></div><pre id="standupT"></pre></div>
+    </details>
+    <div class="saved" id="planMeta"></div>
+  </section>
   <section id="openSection">
     <h3>やること</h3>
     <ul class="todos" id="openTodos"></ul>
@@ -332,6 +363,7 @@
   }
 
   function renderNotes() {
+    renderDaily();
     if (!notesLoaded) return;
     for (const [id, c] of cards) {
       const todos = notes.todos.filter((t) => t.sessionId === id);
@@ -460,6 +492,70 @@
   document.getElementById('nextDay').addEventListener('click', () => moveDay(1));
   document.getElementById('toToday').addEventListener('click', () => { viewDay = dayKey(new Date()); renderNotes(); });
 
+  // ---- 今日のプラン（daily.json） ----
+  let daily = null;
+  function renderDaily() {
+    const today = dayKey(new Date());
+    const isToday = viewDay === today;
+    document.getElementById('planSection').hidden = !isToday;
+    const list = document.getElementById('planList');
+    const box = document.getElementById('standupBox');
+    const meta = document.getElementById('planMeta');
+    const ptEl = document.getElementById('planPt');
+    if (!daily || daily.date !== today) {
+      list.innerHTML = '<li class="hint">まだありません。Claude Code で /daily-work-message start を実行すると、ここに出ます。</li>';
+      box.hidden = true;
+      ptEl.textContent = '';
+      document.getElementById('planActual').hidden = true;
+      meta.textContent = daily ? `前回のプラン: ${daily.date.replace(/-/g, '/')}` : '';
+      return;
+    }
+    // 基準（MTG 時間から計算）に対して、予定と実績（終業時に書かれる）を並べる
+    const sum = daily.plan.reduce((a, p) => a + (p.pt ?? 0), 0);
+    const mtg = daily.mtgHours != null ? `MTG ${daily.mtgHours}h・` : '';
+    ptEl.textContent = `（${mtg}基準 ${daily.baselinePt}pt／予定 ${+sum.toFixed(2)}pt）`;
+    list.innerHTML = daily.plan.map((p) => {
+      const title = p.url
+        ? `<a class="ttl" href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title)}</a>`
+        : `<span class="ttl">${esc(p.title)}</span>`;
+      return `<li>
+        <div class="row">${p.status ? `<span class="st">${esc(p.status)}</span>` : ''}${title}${p.pt != null ? `<span class="pt">${esc(p.pt)}pt</span>` : ''}</div>
+        ${p.action ? `<div class="act">→ ${esc(p.action)}</div>` : ''}
+      </li>`;
+    }).join('') || '<li class="hint">今日のタスクはありません</li>';
+    renderDailyFooter();
+  }
+
+  function renderDailyFooter() {
+    const box = document.getElementById('standupBox');
+    const meta = document.getElementById('planMeta');
+    document.getElementById('standupY').textContent = daily.standup.yesterday || '（なし）';
+    document.getElementById('standupT').textContent = daily.standup.today || '（なし）';
+    box.hidden = !(daily.standup.yesterday || daily.standup.today);
+    const actual = document.getElementById('planActual');
+    if (daily.actualPt != null) {
+      const diff = Math.round((daily.actualPt - daily.baselinePt) * 100) / 100;
+      actual.hidden = false;
+      actual.className = `actual ${diff >= 0 ? 'plus' : 'minus'}`;
+      actual.textContent = `今日の実績 ${daily.actualPt}pt（基準${diff >= 0 ? `より +${diff}pt 🌱` : `まで あと ${-diff}pt`}）`;
+    } else {
+      actual.hidden = true;
+    }
+    meta.textContent = daily.generatedAt
+      ? `作成 ${new Date(daily.generatedAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}` : '';
+  }
+  document.addEventListener('click', async (e) => {
+    const btn = e.target.closest('button.copy');
+    if (!btn) return;
+    try {
+      await navigator.clipboard.writeText(document.getElementById(btn.dataset.target).textContent);
+      btn.textContent = 'コピーしました';
+    } catch {
+      btn.textContent = 'コピーできません';
+    }
+    setTimeout(() => { btn.textContent = 'コピー'; }, 1500);
+  });
+
   function onNotes(next) {
     notes = next;
     notesLoaded = true;
@@ -486,6 +582,7 @@
   es.onerror = () => { conn.textContent = '切断（再接続中）'; conn.classList.add('down'); };
   es.onmessage = (ev) => onSnapshot(JSON.parse(ev.data));
   es.addEventListener('notes', (ev) => onNotes(JSON.parse(ev.data)));
+  es.addEventListener('daily', (ev) => { daily = JSON.parse(ev.data); renderDaily(); });
 
   // 経過時間の表示を進める
   setInterval(render, 30 * 1000);
