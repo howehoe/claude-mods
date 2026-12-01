@@ -297,3 +297,22 @@ test('ラベルの色は Notion の色名を優先し、無ければステータ
   assert.equal(statusColor('</style>', 'レビュー中'), 'brown');
   assert.equal(statusColor(null, '知らない'), 'default');
 });
+
+test('チケットの状況メモを保存・削除できる', () => {
+  const id = '41dd89fdd94681899173f9cf950f478a';
+  let r = applyNoteOp(emptyNotes(), { type: 'setTicketNote', ticketId: id, title: 'A', text: 'FB待ち', ball: 'them' }, 'T1');
+  assert.equal(r.error, null);
+  assert.deepEqual(r.notes.ticketNotes[id], { text: 'FB待ち', ball: 'them', title: 'A', updatedAt: 'T1' });
+  // 知らないボールは null にする
+  r = applyNoteOp(r.notes, { type: 'setTicketNote', ticketId: id, text: '修正あり', ball: 'boss' }, 'T2');
+  assert.equal(r.notes.ticketNotes[id].ball, null);
+  // 文字もボールも空なら消す
+  r = applyNoteOp(r.notes, { type: 'setTicketNote', ticketId: id, text: '  ', ball: null }, 'T3');
+  assert.equal(id in r.notes.ticketNotes, false);
+  assert.equal(applyNoteOp(r.notes, { type: 'setTicketNote', ticketId: '../x', text: 'a' }).error, 'invalid ticketId');
+});
+
+test('プランの項目に Notion のページ ID を付ける', () => {
+  const d = normalizeDaily({ date: '2026-12-02', plan: [{ title: 'A', url: 'https://app.notion.com/p/sql-prod-db-operation-41dd89fdd94681899173f9cf950f478a' }] });
+  assert.equal(d.plan[0].id, '41dd89fdd94681899173f9cf950f478a');
+});

@@ -255,12 +255,18 @@ export function notionTitle(json) {
 // {
 //   todos: [{ id, text, done, createdAt, doneAt, sessionId, project }],  // sessionId が null なら全体の TODO
 //   sessionMemos: { [sessionId]: { text, project, updatedAt } },
+//   ticketNotes: { [Notion のページ ID]: { text, ball, title, updatedAt } },  // チケットの今の状況。ball は 'me'（自分）/ 'them'（相手）/ null
 // }
 export const TODO_MAX_LEN = 500;
 export const MEMO_MAX_LEN = 20000;
 const SESSION_ID_RE = /^[\w-]{1,100}$/;
+export const TICKET_NOTE_MAX_LEN = 500;
+const TICKET_ID_RE = /^[0-9a-f]{32}$/;
+// ボールを持っている人: 自分 / 相手（レビュアー・受け入れ担当・QA など）
+export const BALLS = ['me', 'them'];
+
 export function emptyNotes() {
-  return { todos: [], sessionMemos: {} };
+  return { todos: [], sessionMemos: {}, ticketNotes: {} };
 }
 
 /** ファイルから読んだ値を、欠けた項目を補った形にそろえる */
@@ -281,6 +287,7 @@ export function normalizeNotes(raw) {
       }));
   }
   if (raw.sessionMemos && typeof raw.sessionMemos === 'object') n.sessionMemos = { ...raw.sessionMemos };
+  if (raw.ticketNotes && typeof raw.ticketNotes === 'object') n.ticketNotes = { ...raw.ticketNotes };
   return n;
 }
 
@@ -293,7 +300,7 @@ const str = (v) => (typeof v === 'string' ? v : '');
 export function applyNoteOp(notes, op, now = new Date().toISOString(), newId = () => Math.random().toString(36).slice(2, 10)) {
   const fail = (error) => ({ notes, error });
   if (!op || typeof op !== 'object') return fail('invalid op');
-  const next = { todos: [...notes.todos], sessionMemos: { ...notes.sessionMemos } };
+  const next = { todos: [...notes.todos], sessionMemos: { ...notes.sessionMemos }, ticketNotes: { ...notes.ticketNotes } };
   const project = str(op.project).slice(0, 200) || null;
 
   switch (op.type) {
@@ -334,6 +341,19 @@ export function applyNoteOp(notes, op, now = new Date().toISOString(), newId = (
       if (text.length > MEMO_MAX_LEN) return fail('too long');
       if (text.trim()) next.sessionMemos[sessionId] = { text, project, updatedAt: now };
       else delete next.sessionMemos[sessionId];
+      return { notes: next, error: null };
+    }
+    case 'setTicketNote': {
+      const ticketId = str(op.ticketId);
+      if (!TICKET_ID_RE.test(ticketId)) return fail('invalid ticketId');
+      const text = str(op.text);
+      if (text.length > TICKET_NOTE_MAX_LEN) return fail('too long');
+      const ball = BALLS.includes(op.ball) ? op.ball : null;
+      if (text.trim() || ball) {
+        next.ticketNotes[ticketId] = { text, ball, title: str(op.title).slice(0, 300) || null, updatedAt: now };
+      } else {
+        delete next.ticketNotes[ticketId];
+      }
       return { notes: next, error: null };
     }
     default:
@@ -411,6 +431,8 @@ export function normalizeDaily(raw) {
     baselinePt: ptValue(raw.baselinePt) ?? baselinePt(typeof raw.mtgHours === 'number' ? raw.mtgHours : 0),
     actualPt: ptValue(raw.actualPt),
     plan: items(raw.plan, (p) => ({
+      // チケットの状況メモ（notes.json の ticketNotes）と結びつけるためのページ ID
+      id: httpsUrl(p.url) ? notionIdFromUrl(p.url) : null,
       title: clip(p.title, 300),
       url: httpsUrl(p.url),
       status: clip(p.status, 40),
