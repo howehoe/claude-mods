@@ -28,7 +28,7 @@ import {
   normalizeNotes,
   isTrustedWrite,
   normalizeDaily,
-  notionStatus,
+  normalizeStatusFile,
 } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -377,39 +377,33 @@ function reloadDaily() {
 }
 reloadDaily();
 
-// ---- 今日のプランのチケットの今のステータス（Notion から取り直す） ------------------------
-// daily.json（朝に決めたプラン）は書き換えず、今のステータスだけを別に持って画面で並べる
-const STATUS_REFRESH_MS = 2 * 60 * 60 * 1000; // 自動で取り直す間隔。急ぐときは画面の ↻ で取り直す
-/** @type {{ byId: Record<string, {status:string, color:string}>, at: string|null, running: boolean, error: string|null }} */
-let liveStatus = { byId: {}, at: null, running: false, error: null };
+// ---- 今日のプランのチケットの今のステータス（スキルが書く status.json） ---------------------
+// サーバーは Notion を呼ばない。daily-work-message スキル（status / start / end）が Notion の MCP で取り直して書く。
+// daily.json（朝に決めたプラン）とは別ファイルなので、朝の計画と今の状態を見比べられる
+const STATUS_FILE = path.join(BASE_DIR, 'status.json');
+let liveStatus = normalizeStatusFile(null);
+let statusMtime = -1;
 
-async function refreshStatuses() {
-  if (liveStatus.running) return;
-  const token = notionToken();
-  const ids = [...new Set((daily?.plan ?? []).map((p) => p.id).filter(Boolean))];
-  if (!token || !ids.length) {
-    liveStatus = { ...liveStatus, error: token ? null : 'Notion のトークンがありません' };
-    broadcastStatus();
-    return;
+/** ファイルが変わっていれば読み直す。変わったら true */
+function reloadStatus() {
+  let mtime = 0;
+  try {
+    mtime = fs.statSync(STATUS_FILE).mtimeMs;
+  } catch {
+    mtime = 0;
   }
-  liveStatus = { ...liveStatus, running: true };
-  broadcastStatus();
-  const byId = { ...liveStatus.byId };
-  let failed = 0;
-  for (const id of ids) {
-    const res = await curlNotion(`pages/${id}`, token).catch(() => null);
-    let st = null;
-    try {
-      st = res?.status === 200 ? notionStatus(JSON.parse(res.body)) : null;
-    } catch {
-      st = null;
-    }
-    if (st) byId[id] = st;
-    else failed++;
+  if (mtime === statusMtime) return false;
+  statusMtime = mtime;
+  try {
+    liveStatus = normalizeStatusFile(mtime ? JSON.parse(fs.readFileSync(STATUS_FILE, 'utf8')) : null);
+  } catch {
+    // 書き込み途中なら次の周期で読み直す
+    statusMtime = -1;
+    return false;
   }
-  liveStatus = { byId, at: new Date().toISOString(), running: false, error: failed ? `${failed} 件取得できませんでした` : null };
-  broadcastStatus();
+  return true;
 }
+reloadStatus();
 
 // ---- スナップショット ------------------------------------------------------------
 function readStates() {
@@ -498,9 +492,6 @@ function broadcastDaily() {
   if (!reloadDaily()) return;
   const data = dailyEvent();
   for (const res of clients) res.write(data);
-  // プランが作り直されたら、載っているチケットのステータスも取り直す
-  liveStatus = { byId: {}, at: null, running: liveStatus.running, error: null };
-  refreshStatuses();
 }
 
 function statusEvent() {
@@ -508,6 +499,7 @@ function statusEvent() {
 }
 
 function broadcastStatus() {
+  if (!reloadStatus()) return;
   const data = statusEvent();
   for (const res of clients) res.write(data);
 }
@@ -543,15 +535,6 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(notes));
-    return;
-  }
-  if (url.pathname === '/api/status/refresh' && req.method === 'POST') {
-    if (!isTrustedWrite(req.headers, PORT)) {
-      res.writeHead(403).end('forbidden');
-      return;
-    }
-    refreshStatuses();
-    res.writeHead(202, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: true }));
     return;
   }
   if (url.pathname === '/api/daily') {
@@ -595,8 +578,7 @@ try {
 }
 setInterval(broadcast, TICK_MS);
 setInterval(broadcastDaily, TICK_MS);
-setInterval(refreshStatuses, STATUS_REFRESH_MS);
-refreshStatuses();
+setInterval(broadcastStatus, TICK_MS);
 // SSE の接続維持
 setInterval(() => {
   for (const res of clients) res.write(': ping\n\n');

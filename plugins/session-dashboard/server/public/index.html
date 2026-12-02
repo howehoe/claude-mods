@@ -193,7 +193,7 @@
     <div class="plan-head">
       <h3>今日のプラン<span class="ptsum" id="planPt"></span></h3>
       <span class="st-at" id="statusAt"></span>
-      <button class="small" type="button" id="statusRefresh" title="チケットのステータスを Notion から取り直す（自動では 2 時間おき）">↻</button>
+      <button class="small" type="button" id="statusRefresh" title="ステータスを取り直すコマンドをコピーする（Claude Code に貼って実行）">↻</button>
     </div>
     <ul class="plan" id="planList"></ul>
     <div id="planActual" hidden></div>
@@ -537,7 +537,8 @@
   // ---- 今日のプラン（daily.json） ----
   let daily = null;
   const ticketPending = new Map(); // 状況メモの保存待ち: ticketId -> timer
-  let liveStatus = { byId: {}, at: null, running: false, error: null }; // Notion から取り直した今のステータス
+  let liveStatus = { byId: {}, at: null }; // スキルが Notion から取り直した今のステータス（status.json）
+  const STATUS_COMMAND = '/daily-work-message status';
   function renderDaily() {
     const today = dayKey(new Date());
     const isToday = viewDay === today;
@@ -562,7 +563,9 @@
     if (list.contains(document.activeElement) || ticketPending.size) return renderDailyFooter();
     list.innerHTML = daily.plan.map((p) => {
       // 今のステータス（取り直せていれば）。朝のプランから変わっていたら、元のステータスを添える
-      const live = p.id ? liveStatus.byId[p.id] : null;
+      // プランより古い取り直し結果は使わない（プランのほうが新しい）
+      const fresh = liveStatus.at && (!daily.generatedAt || liveStatus.at >= daily.generatedAt);
+      const live = fresh && p.id ? liveStatus.byId[p.id] : null;
       const status = live?.status ?? p.status;
       const color = live?.color ?? p.statusColor;
       const moved = live && live.status !== p.status ? `<span class="moved" title="朝の時点のステータス">← ${esc(p.status)}</span>` : '';
@@ -580,10 +583,8 @@
 
   function renderDailyFooter() {
     const at = document.getElementById('statusAt');
-    document.getElementById('statusRefresh').disabled = liveStatus.running;
-    at.textContent = liveStatus.running ? '更新中…'
-      : liveStatus.error ? liveStatus.error
-      : liveStatus.at ? `${new Date(liveStatus.at).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })} 更新` : '';
+    const last = [liveStatus.at, daily.generatedAt].filter(Boolean).sort().at(-1);
+    at.textContent = last ? `${new Date(last).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })} 時点` : '';
     const box = document.getElementById('standupBox');
     const meta = document.getElementById('planMeta');
     document.getElementById('standupY').textContent = daily.standup.yesterday || '（なし）';
@@ -712,9 +713,18 @@
   es.addEventListener('notes', (ev) => onNotes(JSON.parse(ev.data)));
   es.addEventListener('daily', (ev) => { daily = JSON.parse(ev.data); renderDaily(); });
   es.addEventListener('status', (ev) => { liveStatus = JSON.parse(ev.data); renderDaily(); });
-  document.getElementById('statusRefresh').addEventListener('click', async () => {
-    const res = await fetch('/api/status/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => null);
-    if (!res?.ok) alert('ステータスの更新を始められませんでした');
+  // サーバーは Notion を呼ばないので、取り直しは Claude Code でスキルを実行してもらう
+  document.getElementById('statusRefresh').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const at = document.getElementById('statusAt');
+    try {
+      await navigator.clipboard.writeText(STATUS_COMMAND);
+      at.textContent = `「${STATUS_COMMAND}」をコピーしました。Claude Code に貼って実行してください`;
+    } catch {
+      at.textContent = `Claude Code で「${STATUS_COMMAND}」を実行してください`;
+    }
+    btn.disabled = true;
+    setTimeout(() => { btn.disabled = false; renderDaily(); }, 5000);
   });
 
   // 経過時間の表示を進める

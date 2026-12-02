@@ -430,15 +430,20 @@ export function statusColor(color, status) {
   return STATUS_COLORS[status] ?? 'default';
 }
 
-/**
- * Notion のページの JSON から、チケットのステータス（select / status 型の「ステータス」）を取り出す
- * @returns {{ status: string, color: string } | null}
- */
-export function notionStatus(json, propName = 'ステータス') {
-  const p = json?.properties?.[propName];
-  const opt = p?.type === 'select' ? p.select : p?.type === 'status' ? p.status : null;
-  if (!opt?.name) return null;
-  return { status: opt.name, color: statusColor(opt.color, opt.name) };
+// status.json の形（daily-work-message スキルが Notion の MCP で取って書く。サーバーは Notion を呼ばない）:
+// { at: ISO 文字列, byId: { [Notion のページ ID]: { status, color } } }
+/** status.json を表示に使う形にそろえる。使えなければ空 */
+export function normalizeStatusFile(raw) {
+  const out = { at: null, byId: {} };
+  if (!raw || typeof raw !== 'object') return out;
+  out.at = typeof raw.at === 'string' && !Number.isNaN(Date.parse(raw.at)) ? raw.at : null;
+  if (raw.byId && typeof raw.byId === 'object') {
+    for (const [id, v] of Object.entries(raw.byId).slice(0, 200)) {
+      if (!/^[0-9a-f]{32}$/.test(id) || typeof v?.status !== 'string' || !v.status) continue;
+      out.byId[id] = { status: v.status.slice(0, 40), color: statusColor(v.color, v.status) };
+    }
+  }
+  return out;
 }
 
 /** スキルが書いたファイルを、表示に使う項目だけの形にそろえる。使えなければ null */
