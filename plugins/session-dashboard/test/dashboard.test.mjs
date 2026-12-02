@@ -26,7 +26,7 @@ import {
   normalizeDaily,
   sumPt,
   statusColor,
-  notionStatus,
+  normalizeStatusFile,
 } from '../server/lib.mjs';
 
 const base = { session_id: 's1', cwd: '/repo', transcript_path: '/t.jsonl' };
@@ -339,9 +339,13 @@ test('ステータスかボールが変わったら、前の状況を履歴に�
   assert.equal(n.ticketNotes[id].history.length, 3);
 });
 
-test('Notion のページからステータスと色を取り出す', () => {
-  assert.deepEqual(notionStatus({ properties: { ステータス: { type: 'select', select: { name: 'リリース待ち', color: 'yellow' } } } }), { status: 'リリース待ち', color: 'yellow' });
-  assert.deepEqual(notionStatus({ properties: { ステータス: { type: 'status', status: { name: '対応中', color: 'nope' } } } }), { status: '対応中', color: 'purple' });
-  assert.equal(notionStatus({ properties: { ステータス: { type: 'select', select: null } } }), null);
-  assert.equal(notionStatus({}), null);
+test('status.json は Notion のページ ID とステータスだけにそろえる', () => {
+  const id = '41dd89fdd94681899173f9cf950f478a';
+  const st = normalizeStatusFile({
+    at: '2026-12-02T03:00:00.000Z',
+    byId: { [id]: { status: 'リリース待ち', color: 'yellow' }, '../x': { status: 'a' }, ['0'.repeat(32)]: { status: '' } },
+  });
+  assert.deepEqual(st, { at: '2026-12-02T03:00:00.000Z', byId: { [id]: { status: 'リリース待ち', color: 'yellow' } } });
+  assert.equal(normalizeStatusFile({ byId: { [id]: { status: '対応中', color: 'nope' } } }).byId[id].color, 'purple');
+  assert.deepEqual(normalizeStatusFile('壊れた値'), { at: null, byId: {} });
 });
