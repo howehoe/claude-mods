@@ -26,6 +26,7 @@ import {
   normalizeDaily,
   sumPt,
   statusColor,
+  notionStatus,
 } from '../server/lib.mjs';
 
 const base = { session_id: 's1', cwd: '/repo', transcript_path: '/t.jsonl' };
@@ -302,12 +303,12 @@ test('チケットの状況メモを保存・削除できる', () => {
   const id = '41dd89fdd94681899173f9cf950f478a';
   let r = applyNoteOp(emptyNotes(), { type: 'setTicketNote', ticketId: id, title: 'A', text: 'FB待ち', ball: 'them' }, 'T1');
   assert.equal(r.error, null);
-  assert.deepEqual(r.notes.ticketNotes[id], { text: 'FB待ち', ball: 'them', title: 'A', updatedAt: 'T1' });
+  assert.deepEqual(r.notes.ticketNotes[id], { text: 'FB待ち', ball: 'them', status: null, title: 'A', updatedAt: 'T1', history: [] });
   // 知らないボールは null にする
   r = applyNoteOp(r.notes, { type: 'setTicketNote', ticketId: id, text: '修正あり', ball: 'boss' }, 'T2');
   assert.equal(r.notes.ticketNotes[id].ball, null);
-  // 文字もボールも空なら消す
-  r = applyNoteOp(r.notes, { type: 'setTicketNote', ticketId: id, text: '  ', ball: null }, 'T3');
+  // 文字もボールも空で、履歴も無ければ消す
+  r = applyNoteOp({ ...r.notes, ticketNotes: { [id]: { ...r.notes.ticketNotes[id], history: [] } } }, { type: 'setTicketNote', ticketId: id, text: '  ', ball: null }, 'T3');
   assert.equal(id in r.notes.ticketNotes, false);
   assert.equal(applyNoteOp(r.notes, { type: 'setTicketNote', ticketId: '../x', text: 'a' }).error, 'invalid ticketId');
 });
@@ -315,4 +316,32 @@ test('チケットの状況メモを保存・削除できる', () => {
 test('プランの項目に Notion のページ ID を付ける', () => {
   const d = normalizeDaily({ date: '2026-12-02', plan: [{ title: 'A', url: 'https://app.notion.com/p/sql-prod-db-operation-41dd89fdd94681899173f9cf950f478a' }] });
   assert.equal(d.plan[0].id, '41dd89fdd94681899173f9cf950f478a');
+});
+
+test('ステータスかボールが変わったら、前の状況を履歴に積む', () => {
+  const id = '41dd89fdd94681899173f9cf950f478a';
+  const set = (notes, text, ball, status, at) => applyNoteOp(notes, { type: 'setTicketNote', ticketId: id, text, ball, status }, at).notes;
+  let n = set(emptyNotes(), 'stg反映する', 'me', '受け入れ中', 'T1');
+  // 同じ状況のうちの書き直しは上書き（自動保存で履歴が増えない）
+  n = set(n, 'stg反映した', 'me', '受け入れ中', 'T2');
+  assert.equal(n.ticketNotes[id].history.length, 0);
+  // ボールが変わったら積む
+  n = set(n, '受け入れ待ち', 'them', '受け入れ中', 'T3');
+  // ステータスが変わったら積む
+  n = set(n, 'リリース日待ち', 'them', 'リリース待ち', 'T4');
+  assert.deepEqual(n.ticketNotes[id].history, [
+    { text: 'stg反映した', ball: 'me', status: '受け入れ中', at: 'T2' },
+    { text: '受け入れ待ち', ball: 'them', status: '受け入れ中', at: 'T3' },
+  ]);
+  assert.equal(n.ticketNotes[id].status, 'リリース待ち');
+  // 空にしても履歴があれば残す
+  n = set(n, '', null, 'リリース待ち', 'T5');
+  assert.equal(n.ticketNotes[id].history.length, 3);
+});
+
+test('Notion のページからステータスと色を取り出す', () => {
+  assert.deepEqual(notionStatus({ properties: { ステータス: { type: 'select', select: { name: 'リリース待ち', color: 'yellow' } } } }), { status: 'リリース待ち', color: 'yellow' });
+  assert.deepEqual(notionStatus({ properties: { ステータス: { type: 'status', status: { name: '対応中', color: 'nope' } } } }), { status: '対応中', color: 'purple' });
+  assert.equal(notionStatus({ properties: { ステータス: { type: 'select', select: null } } }), null);
+  assert.equal(notionStatus({}), null);
 });

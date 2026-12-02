@@ -28,6 +28,7 @@ import {
   normalizeNotes,
   isTrustedWrite,
   normalizeDaily,
+  notionStatus,
 } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -376,6 +377,40 @@ function reloadDaily() {
 }
 reloadDaily();
 
+// ---- 今日のプランのチケットの今のステータス（Notion から取り直す） ------------------------
+// daily.json（朝に決めたプラン）は書き換えず、今のステータスだけを別に持って画面で並べる
+const STATUS_REFRESH_MS = 2 * 60 * 60 * 1000; // 自動で取り直す間隔。急ぐときは画面の ↻ で取り直す
+/** @type {{ byId: Record<string, {status:string, color:string}>, at: string|null, running: boolean, error: string|null }} */
+let liveStatus = { byId: {}, at: null, running: false, error: null };
+
+async function refreshStatuses() {
+  if (liveStatus.running) return;
+  const token = notionToken();
+  const ids = [...new Set((daily?.plan ?? []).map((p) => p.id).filter(Boolean))];
+  if (!token || !ids.length) {
+    liveStatus = { ...liveStatus, error: token ? null : 'Notion のトークンがありません' };
+    broadcastStatus();
+    return;
+  }
+  liveStatus = { ...liveStatus, running: true };
+  broadcastStatus();
+  const byId = { ...liveStatus.byId };
+  let failed = 0;
+  for (const id of ids) {
+    const res = await curlNotion(`pages/${id}`, token).catch(() => null);
+    let st = null;
+    try {
+      st = res?.status === 200 ? notionStatus(JSON.parse(res.body)) : null;
+    } catch {
+      st = null;
+    }
+    if (st) byId[id] = st;
+    else failed++;
+  }
+  liveStatus = { byId, at: new Date().toISOString(), running: false, error: failed ? `${failed} 件取得できませんでした` : null };
+  broadcastStatus();
+}
+
 // ---- スナップショット ------------------------------------------------------------
 function readStates() {
   const out = [];
@@ -463,6 +498,18 @@ function broadcastDaily() {
   if (!reloadDaily()) return;
   const data = dailyEvent();
   for (const res of clients) res.write(data);
+  // プランが作り直されたら、載っているチケットのステータスも取り直す
+  liveStatus = { byId: {}, at: null, running: liveStatus.running, error: null };
+  refreshStatuses();
+}
+
+function statusEvent() {
+  return `event: status\ndata: ${JSON.stringify(liveStatus)}\n\n`;
+}
+
+function broadcastStatus() {
+  const data = statusEvent();
+  for (const res of clients) res.write(data);
 }
 
 const INDEX = path.join(HERE, 'public', 'index.html');
@@ -498,6 +545,15 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify(notes));
     return;
   }
+  if (url.pathname === '/api/status/refresh' && req.method === 'POST') {
+    if (!isTrustedWrite(req.headers, PORT)) {
+      res.writeHead(403).end('forbidden');
+      return;
+    }
+    refreshStatuses();
+    res.writeHead(202, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: true }));
+    return;
+  }
   if (url.pathname === '/api/daily') {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(daily));
@@ -512,6 +568,7 @@ const server = http.createServer((req, res) => {
     res.write(`data: ${JSON.stringify(snapshot())}\n\n`);
     res.write(notesEvent());
     res.write(dailyEvent());
+    res.write(statusEvent());
     clients.add(res);
     req.on('close', () => clients.delete(res));
     return;
@@ -538,6 +595,8 @@ try {
 }
 setInterval(broadcast, TICK_MS);
 setInterval(broadcastDaily, TICK_MS);
+setInterval(refreshStatuses, STATUS_REFRESH_MS);
+refreshStatuses();
 // SSE の接続維持
 setInterval(() => {
   for (const res of clients) res.write(': ping\n\n');
