@@ -255,7 +255,9 @@ export function notionTitle(json) {
 // {
 //   todos: [{ id, text, done, createdAt, doneAt, sessionId, project }],  // sessionId が null なら全体の TODO
 //   sessionMemos: { [sessionId]: { text, project, updatedAt } },
-//   ticketNotes: { [Notion のページ ID]: { text, ball, title, updatedAt } },  // チケットの今の状況。ball は 'me'（自分）/ 'them'（相手）/ null
+//   ticketNotes: { [Notion のページ ID]: { text, ball, status, title, updatedAt, history } },
+//     // チケットの今の状況。ball は 'me'（自分）/ 'them'（相手）/ null、status は書いたときのチケットのステータス
+//     // history は前の状況（[{ text, ball, status, at }]、古い順）。ステータスかボールが変わったときに積む
 // }
 export const TODO_MAX_LEN = 500;
 export const MEMO_MAX_LEN = 20000;
@@ -264,6 +266,7 @@ export const TICKET_NOTE_MAX_LEN = 500;
 const TICKET_ID_RE = /^[0-9a-f]{32}$/;
 // ボールを持っている人: 自分 / 相手（レビュアー・受け入れ担当・QA など）
 export const BALLS = ['me', 'them'];
+export const TICKET_HISTORY_MAX = 20;
 
 export function emptyNotes() {
   return { todos: [], sessionMemos: {}, ticketNotes: {} };
@@ -349,8 +352,16 @@ export function applyNoteOp(notes, op, now = new Date().toISOString(), newId = (
       const text = str(op.text);
       if (text.length > TICKET_NOTE_MAX_LEN) return fail('too long');
       const ball = BALLS.includes(op.ball) ? op.ball : null;
-      if (text.trim() || ball) {
-        next.ticketNotes[ticketId] = { text, ball, title: str(op.title).slice(0, 300) || null, updatedAt: now };
+      const status = str(op.status).slice(0, 40) || null;
+      const prev = next.ticketNotes[ticketId];
+      let history = Array.isArray(prev?.history) ? [...prev.history] : [];
+      // ステータスかボールが変わったら、前の状況を履歴に残す（同じ状況のうちの書き直しは上書き）
+      if (prev && (prev.text?.trim() || prev.ball) && (prev.status !== status || prev.ball !== ball)) {
+        history.push({ text: prev.text ?? '', ball: prev.ball ?? null, status: prev.status ?? null, at: prev.updatedAt ?? null });
+        history = history.slice(-TICKET_HISTORY_MAX);
+      }
+      if (text.trim() || ball || history.length) {
+        next.ticketNotes[ticketId] = { text, ball, status, title: str(op.title).slice(0, 300) || prev?.title || null, updatedAt: now, history };
       } else {
         delete next.ticketNotes[ticketId];
       }
@@ -417,6 +428,17 @@ const STATUS_COLORS = {
 export function statusColor(color, status) {
   if (NOTION_COLORS.includes(color)) return color;
   return STATUS_COLORS[status] ?? 'default';
+}
+
+/**
+ * Notion のページの JSON から、チケットのステータス（select / status 型の「ステータス」）を取り出す
+ * @returns {{ status: string, color: string } | null}
+ */
+export function notionStatus(json, propName = 'ステータス') {
+  const p = json?.properties?.[propName];
+  const opt = p?.type === 'select' ? p.select : p?.type === 'status' ? p.status : null;
+  if (!opt?.name) return null;
+  return { status: opt.name, color: statusColor(opt.color, opt.name) };
 }
 
 /** スキルが書いたファイルを、表示に使う項目だけの形にそろえる。使えなければ null */
