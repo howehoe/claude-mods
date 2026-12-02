@@ -255,13 +255,18 @@ export function notionTitle(json) {
 // {
 //   todos: [{ id, text, done, createdAt, doneAt, sessionId, project }],  // sessionId が null なら全体の TODO
 //   sessionMemos: { [sessionId]: { text, project, updatedAt } },
+//   ticketNotes: { [Notion のページ ID]: { text, ball, title, updatedAt } },  // チケットの今の状況。ball は 'me'（自分）/ 'them'（相手）/ null
 // }
 export const TODO_MAX_LEN = 500;
 export const MEMO_MAX_LEN = 20000;
 const SESSION_ID_RE = /^[\w-]{1,100}$/;
+export const TICKET_NOTE_MAX_LEN = 500;
+const TICKET_ID_RE = /^[0-9a-f]{32}$/;
+// ボールを持っている人: 自分 / 相手（レビュアー・受け入れ担当・QA など）
+export const BALLS = ['me', 'them'];
 
 export function emptyNotes() {
-  return { todos: [], sessionMemos: {} };
+  return { todos: [], sessionMemos: {}, ticketNotes: {} };
 }
 
 /** ファイルから読んだ値を、欠けた項目を補った形にそろえる */
@@ -282,6 +287,7 @@ export function normalizeNotes(raw) {
       }));
   }
   if (raw.sessionMemos && typeof raw.sessionMemos === 'object') n.sessionMemos = { ...raw.sessionMemos };
+  if (raw.ticketNotes && typeof raw.ticketNotes === 'object') n.ticketNotes = { ...raw.ticketNotes };
   return n;
 }
 
@@ -294,7 +300,7 @@ const str = (v) => (typeof v === 'string' ? v : '');
 export function applyNoteOp(notes, op, now = new Date().toISOString(), newId = () => Math.random().toString(36).slice(2, 10)) {
   const fail = (error) => ({ notes, error });
   if (!op || typeof op !== 'object') return fail('invalid op');
-  const next = { todos: [...notes.todos], sessionMemos: { ...notes.sessionMemos } };
+  const next = { todos: [...notes.todos], sessionMemos: { ...notes.sessionMemos }, ticketNotes: { ...notes.ticketNotes } };
   const project = str(op.project).slice(0, 200) || null;
 
   switch (op.type) {
@@ -337,6 +343,19 @@ export function applyNoteOp(notes, op, now = new Date().toISOString(), newId = (
       else delete next.sessionMemos[sessionId];
       return { notes: next, error: null };
     }
+    case 'setTicketNote': {
+      const ticketId = str(op.ticketId);
+      if (!TICKET_ID_RE.test(ticketId)) return fail('invalid ticketId');
+      const text = str(op.text);
+      if (text.length > TICKET_NOTE_MAX_LEN) return fail('too long');
+      const ball = BALLS.includes(op.ball) ? op.ball : null;
+      if (text.trim() || ball) {
+        next.ticketNotes[ticketId] = { text, ball, title: str(op.title).slice(0, 300) || null, updatedAt: now };
+      } else {
+        delete next.ticketNotes[ticketId];
+      }
+      return { notes: next, error: null };
+    }
     default:
       return fail('unknown op');
   }
@@ -353,4 +372,102 @@ export function isTrustedWrite(headers, port) {
   if (!allowed.has(headers.host)) return false;
   if (headers.origin && !allowed.has(headers.origin.replace(/^http:\/\//, ''))) return false;
   return /^application\/json\b/i.test(headers['content-type'] ?? '');
+}
+
+// ---- 今日のプラン（daily-work-message スキルが書き出す daily.json） ----------------------
+// daily.json の形:
+// {
+//   date: 'YYYY-MM-DD',              // どの日のプランか（ローカル日付）
+//   generatedAt: ISO 文字列,
+//   mtgHours: 2.5,                   // その日の MTG の合計時間
+//   baselinePt: 1.38,                // 「普通の働き」の基準（baselinePt() で計算）
+//   actualPt: 1.5,                   // 終業時に書く、その日に進めた分の見積もり合計（無ければ null）
+//   plan: [{ title, url, status, pt, action }],   // 今日やること。action は朝会で話す 1 文
+//   yesterday: [{ title, url, result }],          // 昨日やったこと。result は朝会で話す 1 文
+//   standup: { yesterday: string, today: string }, // 朝会でそのまま読めるテキスト
+// }
+export const DAILY_TEXT_MAX_LEN = 4000;
+const DAILY_ITEM_MAX = 30;
+
+const clip = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+// リンクにするのは https の URL だけ（javascript: などを通さない）
+const httpsUrl = (v) => (typeof v === 'string' && /^https:\/\//.test(v) ? v.slice(0, 500) : null);
+const ptValue = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100 ? v : null);
+
+// Notion の select の色名。ラベルの背景色に使う
+export const NOTION_COLORS = ['default', 'gray', 'brown', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'red'];
+// 色が渡されなかったときの、開発チケット DB のステータスの色
+const STATUS_COLORS = {
+  未着手: 'default',
+  対応中: 'purple',
+  レビュー中: 'brown',
+  dev1反映済み: 'gray',
+  QA中: 'blue',
+  QA待ち: 'yellow',
+  受け入れ中: 'green',
+  リリース待ち: 'yellow',
+  完了: 'pink',
+  保留中: 'red',
+  要検定義: 'red',
+  対応なし: 'orange',
+  未対応: 'pink',
+};
+
+/** ラベルの色。Notion の色名ならそれを、無ければステータス名から決める */
+export function statusColor(color, status) {
+  if (NOTION_COLORS.includes(color)) return color;
+  return STATUS_COLORS[status] ?? 'default';
+}
+
+/** スキルが書いたファイルを、表示に使う項目だけの形にそろえる。使えなければ null */
+export function normalizeDaily(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (typeof raw.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw.date)) return null;
+  const items = (list, map) => (Array.isArray(list) ? list.filter((x) => x && typeof x === 'object').slice(0, DAILY_ITEM_MAX).map(map) : []);
+  return {
+    date: raw.date,
+    generatedAt: typeof raw.generatedAt === 'string' ? raw.generatedAt : null,
+    mtgHours: typeof raw.mtgHours === 'number' && raw.mtgHours >= 0 && raw.mtgHours <= 24 ? raw.mtgHours : null,
+    baselinePt: ptValue(raw.baselinePt) ?? baselinePt(typeof raw.mtgHours === 'number' ? raw.mtgHours : 0),
+    actualPt: ptValue(raw.actualPt),
+    plan: items(raw.plan, (p) => ({
+      // チケットの状況メモ（notes.json の ticketNotes）と結びつけるためのページ ID
+      id: httpsUrl(p.url) ? notionIdFromUrl(p.url) : null,
+      title: clip(p.title, 300),
+      url: httpsUrl(p.url),
+      status: clip(p.status, 40),
+      statusColor: statusColor(p.statusColor, p.status),
+      pt: ptValue(p.pt),
+      action: clip(p.action, 500),
+    })),
+    yesterday: items(raw.yesterday, (y) => ({
+      title: clip(y.title, 300),
+      url: httpsUrl(y.url),
+      result: clip(y.result, 500),
+    })),
+    standup: {
+      yesterday: clip(raw.standup?.yesterday, DAILY_TEXT_MAX_LEN),
+      today: clip(raw.standup?.today, DAILY_TEXT_MAX_LEN),
+    },
+  };
+}
+
+export const PT_PER_DAY = 2; // 1 人日 = 2pt
+export const WORK_HOURS = 8; // 所定労働時間
+
+/** 「普通の働き」の基準 pt。MTG に使った時間の割合だけ 1 人日分から減らす（小数第 2 位まで） */
+export function baselinePt(mtgHours, ptPerDay = PT_PER_DAY, workHours = WORK_HOURS) {
+  const h = Math.min(Math.max(Number(mtgHours) || 0, 0), workHours);
+  return Math.round(ptPerDay * ((workHours - h) / workHours) * 100) / 100;
+}
+
+/** ローカル日付の YYYY-MM-DD */
+export function localDayKey(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** 見積もりの合計（見積もりの無い項目は数えない） */
+export function sumPt(plan) {
+  return plan.reduce((acc, p) => acc + (p.pt ?? 0), 0);
 }
